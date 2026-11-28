@@ -66,11 +66,11 @@ Avec les versions récentes de Spring Boot, il faut **indiquer la version de Lom
     </exclusions>
 </dependency>
 
-<!-- Documentation Swagger (version indiquée sur le site springdoc) -->
+        <!-- Documentation Swagger (version indiquée sur le site springdoc) -->
 <dependency>
-    <groupId>org.springdoc</groupId>
-    <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
-    <version><!-- version du site springdoc --></version>
+<groupId>org.springdoc</groupId>
+<artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
+<version><!-- version du site springdoc --></version>
 </dependency>
 ```
 
@@ -305,11 +305,11 @@ axon.serializer.messages=xstream
 
 Avec H2, le payload s'affiche en binaire, et les données sont perdues à chaque redémarrage. On passe donc à PostgreSQL.
 
-On relance l'application et on consulte la table :
+On relance l'application et on ajoute un nouveau compte :
 
 ![img_5.png](images/img_5.png)
 
-Après le nouveau test, l'événement apparaît dans la table :
+On consulte la table. Après le nouveau test, l'événement apparaît dans la table :
 
 ![img_6.png](images/img_6.png)
 
@@ -399,17 +399,21 @@ Test de la connexion avec la base :
 
 ![img_7.png](images/img_7.png)
 
-📸 **[TEST 6]** : la base (IntelliJ ou pgAdmin) avec la table `domain_event_entry` contenant l'événement après la création d'un compte.
+On a relancé l'application, puis on observe la table : elle est vide, aucun événement n'y figure.
 
-![img_8.png](images/img_08.png)
+![img_8.png](images/img_8.png)
 
-On ajoute un compte et on observe la table :
+On ajoute un autre compte :
 
 ![img_08.png](images/img_08.png)
 
 On voit l'opération dans la table `event entry` :
 
 ![img_09.png](images/img_09.png)
+
+On voit l'événement par identifiant depuis Swagger :
+
+![img_9.png](images/img_9.png)
 
 ---
 
@@ -434,9 +438,13 @@ public Stream<?> eventStore(@PathVariable String accountId) {
 
 **Test :** on copie l'**aggregate identifier** depuis la base, puis on appelle `/commands/events/{accountId}`. On obtient le type de l'agrégat, l'identifiant de l'événement, le timestamp, le payload (`accountId`, solde initial, statut, devise) et les métadonnées.
 
+On voit l'événement dans la table depuis IntelliJ :
+
+![img_09.png](images/img_09.png)
+
 📸 **[TEST 7]** : Swagger, résultat de `GET /commands/events/{accountId}`.
 
-![img_9.png](images/img_09.png)
+![img_010.png](images/img_010.png)
 
 ---
 
@@ -569,11 +577,7 @@ public void on(AccountActivatedEvent event) {
 
 Après redémarrage et création d'un nouveau compte, il y a bien 2 événements, et le crédit passe (200 OK). On peut créditer plusieurs fois.
 
-Erreur observée avant correction :
-
-![img_010.png](images/img_010.png)
-
-📸 **[TEST 8]** : l'erreur « Account ... is not activated » dans Swagger, avant la correction.
+📸 **[TEST 8]** : l'erreur « aggregate was not found in the event store » (avant correction).
 
 ![img_10.png](images/img_10.png)
 
@@ -581,21 +585,25 @@ Après correction, on voit les événements `created` et `activated` :
 
 ![img_10'.png](images/img_10%27.png)
 
+On revoit les événements du compte par son identifiant, depuis Swagger :
+
+![img_010.png](images/img_010.png)
+
 On ajoute les classes et le code du crédit et du débit, puis on refait les tests :
 
 📸 **[TEST 9]** : la liste des événements d'un compte après correction (created, activated, credited…).
 
-![img_11.png](images/img_011'.png)
-
-![img_012.png](images/img_012.png)
-
-On reconsulte les événements :
-
-![img_11.png](images/img_011'.png)
+![img_11.png](images/img_11.png)
 
 ![img_012'.png](images/img_012%27.png)
 
+On reconsulte les événements :
+
+![img_11''.png](images/img_11%27%27.png)
+
 On se connecte ensuite à pgAdmin (`http://localhost:8088/browser/`) :
+
+![img_011.png](images/img_011.png)
 
 ![img_011'.png](images/img_011%27.png)
 
@@ -665,6 +673,8 @@ public void on(AccountDebitedEvent event) {
 
 Crédits :
 
+![img_012.png](images/img_012.png)
+
 ![img_12''.png](images/img_12%27%27.png)
 
 Débits :
@@ -673,11 +683,13 @@ Débits :
 
 📸 **[TEST 10]** : événements d'un compte après plusieurs crédits et débits.
 
-![img_12.png](images/img_.png)
+![img_12.png](images/img_12.png)
+
+![img_012'.png](images/img_012%27.png)
 
 📸 **[TEST 11]** : le refus du débit de 60000 (solde insuffisant).
 
-![img_13.png](images/img_.png)
+![img_13.png](images/img_13.png)
 
 ### 7.4 Changer le statut d'un compte
 
@@ -755,6 +767,10 @@ Test du débit : la requête échoue aussi.
 
 On réactive le compte après l'avoir suspendu :
 
+![img_16'.png](images/img_16%27.png)
+
+On consulte les événements, et on voit que le compte est de nouveau actif :
+
 ![img_16''.png](images/img_16%27%27.png)
 
 On refait le crédit, qui fonctionne :
@@ -768,6 +784,10 @@ Puis le débit :
 Les événements montrent bien le changement, puisque le compte est de nouveau actif :
 
 ![img_16'''''.png](images/img_16%27%27%27%27%27.png)
+
+On consulte les événements dans l'Event Store, depuis pgAdmin :
+
+![img_16.png](images/img_16.png)
 
 ### 7.5 Agrégat complet (récapitulatif)
 
@@ -1005,6 +1025,10 @@ Dans la table `account`, on voit les données, avec la date de création et l'é
 
 ![img_17''.png](images/img_17%27%27.png)
 
+Les événements de crédit et de débit :
+
+![img_17.png](images/img_17.png)
+
 #### Problème : la table `token_entry`
 
 Après l'ajout des autres handlers, les anciens événements ne sont pas tous rejoués. Axon utilise une table **`token_entry`** côté lecture. Elle mémorise la position du **dernier événement traité** pour chaque groupe de handlers, ici le package `handlers`.
@@ -1034,6 +1058,8 @@ La table des opérations :
 ![img_16.png](images/img_16'.png)
 
 📸 **[TEST 14]** : la table `token_entry` (optionnel, pour illustrer le rejeu).
+
+![img_17'.png](images/img_17%27.png)
 
 📸 **[TEST 15]** : la table `account` avec les comptes projetés (solde, statut, date).
 
@@ -1160,11 +1186,13 @@ public AccountStatementResponseDTO on(GetAccountStatementQuery query) {
 
 **Test :** pour un compte sans opération, la liste est vide, ce qui est normal. Après un crédit puis un débit, le relevé affiche le compte avec son solde mis à jour, et les deux opérations : la première est de type crédit, la seconde de type débit.
 
-Résultat dans le navigateur :
+Résultat dans le navigateur, avec la liste des opérations (crédits et débits) affichée avec le compte, à l'adresse :
 
-![img_22.png](images/img_22.png)
+`http://localhost:8066/query/account/accountStatement/6ec20c64-f84a-475a-a20f-09c9026440e0`
+
 
 📸 **[TEST 18]** : `GET /query/account/accountStatement/{id}` avec le compte et ses opérations.
+![img_22.png](images/img_22.png)
 
 ### 8.7 Synchronisation écriture et lecture (récapitulatif)
 
