@@ -751,10 +751,10 @@ public void on(AccountStatusUpdatedEvent event) {
 
 Les événements, avec la suspension ajoutée :
 
-![img_14'''.png](images/img_14%27%27%27.png)
+
 
 📸 **[TEST 12]** : l'événement `AccountStatusUpdatedEvent` (SUSPENDED) dans l'Event Store.
-
+![img_14'''.png](images/img_14%27%27%27.png)
 📸 **[TEST 13]** : le refus d'un crédit ou d'un débit sur un compte suspendu.
 
 Test du crédit sur un compte suspendu :
@@ -1055,7 +1055,7 @@ La table `token_entry` dans pgAdmin :
 
 La table des opérations :
 
-![img_16.png](images/img_16'.png)
+![img_16.png](images/img_16.png)
 
 📸 **[TEST 14]** : la table `token_entry` (optionnel, pour illustrer le rejeu).
 
@@ -1327,7 +1327,7 @@ On relance ensuite `docker compose up`, puis l'application.
 
 **3. Dashboard.** L'adresse est `http://localhost:8024`. Dans l'onglet **Overview**, l'application apparaît comme **connectée** à Axon Server. La communication se fait par **gRPC**, qui est réactif, en temps réel et bidirectionnel.
 
-![img_25.png](images/img_25.png)
+
 
 Le monitoring :
 
@@ -1338,7 +1338,7 @@ Le monitoring :
 **5.** Ces événements alimentent toujours la partie lecture. Même si on **sépare l'écriture et la lecture** en deux applications distribuées, cela fonctionne grâce à Axon Server.
 
 📸 **[TEST 20]** : le dashboard Axon Server (`localhost:8024`), onglet Overview, avec l'application connectée.
-
+![img_25.png](images/img_25.png)
 📸 **[TEST 21]** : le dashboard Axon Server, onglet recherche d'événements (event identifier, aggregate identifier, payload type).
 
 ![img_27.png](images/img_27.png)
