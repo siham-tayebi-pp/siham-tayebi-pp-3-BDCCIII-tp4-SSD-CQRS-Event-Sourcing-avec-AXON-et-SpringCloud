@@ -1378,3 +1378,1173 @@ Lors de mes essais, j'ai ajouté cette dépendance :
 ```
 
 **Point d'attention :** le starter est en version **4.10.3**, alors que le connecteur est en **4.13.2**. Des versions différentes d'Axon dans un même projet peuvent provoquer des conflits. Il faut donc utiliser la même version partout, ou bien supprimer la dépendance explicite, car le starter gère déjà le connecteur quand il n'est pas exclu.
+
+# Guide TP4 : Axon Framework (CQRS + Event Sourcing) : à suivre pendant l'examen
+
+> **Légende**
+> - 🟢 = repris tel quel de ton guide
+> - 🟡 = **ajouté** (absent de ton guide mais nécessaire pour que ça compile / tourne)
+> - 🔧 = **corrigé** (petite correction par rapport à ton guide)
+> - 🔁 = **à remplacer** si l'énoncé change (noms, champs, règles métier)
+>
+> Package utilisé partout : `net.tayebi.tp4axon` → 🔁 remplace par le package de l'examen.
+
+---
+
+## 0. Ordre à suivre (checklist rapide)
+
+1. [ ] Créer le projet Spring Boot (dépendances ci-dessous)
+2. [ ] Ajouter la dépendance Axon dans le `pom.xml` (+ reactor-core 🟡)
+3. [ ] Créer `compose.yaml` puis `docker compose up -d`
+4. [ ] Connecter IntelliJ à PostgreSQL
+5. [ ] Créer l'arborescence des packages
+6. [ ] `application.properties`
+7. [ ] `enums` + `dto` 🟡
+8. [ ] **Côté commande** : `commandes` → `events` → `aggregates` → `controllers`
+9. [ ] **Côté query** : `entities` → `repository` → `queries` → `handlers` → `controllers`
+10. [ ] Lancer l'appli et tester avec Swagger : `http://localhost:8066/swagger-ui.html`
+
+**Principe à retenir (pour expliquer à l'oral)**
+
+| Côté | Rôle | Flux |
+|---|---|---|
+| **Commande (write)** | Opérations d'écriture | Controller → CommandGateway → **Aggregate** (`@CommandHandler` décide) → **Event** → Event Store |
+| **Query (read)** | Opérations de lecture (select) | Event → **EventHandler** (met à jour la base de lecture) ; Controller → QueryGateway → **QueryHandler** → Repository |
+
+- `@CommandHandler` = **fonction de décision** (règles métier, émet un événement)
+- `@EventSourcingHandler` = **fonction d'évolution** (modifie l'état de l'agrégat à partir de l'événement)
+- `@EventHandler` = côté query, met à jour la base de lecture
+
+---
+
+## 1. Création du projet
+
+### 1.1 Dépendances Spring Initializr 🟢
+
+```
+web
+Lombok
+jpa
+h2
+postgres
+openapi
+```
+
+> 🟡 Utiliser **Spring Boot 3.x** (Axon 4.10 n'est pas compatible avec Spring Boot 4).
+
+### 1.2 `pom.xml` : dépendance Axon 🟢
+
+```xml
+<dependency>
+    <groupId>org.axonframework</groupId>
+    <artifactId>axon-spring-boot-starter</artifactId>
+    <version>4.10.3</version>
+    <!-- Exclusion : on n'utilise PAS Axon Server pour l'instant -->
+    <exclusions>
+        <exclusion>
+            <groupId>org.axonframework</groupId>
+            <artifactId>axon-server-connector</artifactId>
+        </exclusion>
+    </exclusions>
+</dependency>
+```
+
+### 1.3 `pom.xml` : reactor-core 🟡
+
+Nécessaire pour `Flux` / `subscriptionQuery` dans le controller de query :
+
+```xml
+<dependency>
+    <groupId>io.projectreactor</groupId>
+    <artifactId>reactor-core</artifactId>
+</dependency>
+```
+
+Puis recharger Maven (**Reload All Maven Projects**).
+
+> **Axon Server ou pas ?**
+> - Avec l'exclusion ci-dessus → **pas d'Axon Server** : les événements sont stockés dans PostgreSQL (table `domain_event_entry`). C'est le mode le plus simple.
+> - Si l'énoncé demande Axon Server → **supprimer le bloc `<exclusions>`** et garder `axon.axonserver.*` dans les properties. Le conteneur `axonserver` du compose est alors utilisé (dashboard : `http://localhost:8024`).
+
+---
+
+## 2. Docker : `compose.yaml` 🟢
+
+À la racine du projet :
+
+```yaml
+services:
+  axonserver:
+    image: 'axoniq/axonserver:latest'
+    environment:
+      - 'AXONIQ_AXONSERVER_STANDALONE=TRUE'
+    ports:
+      - '8024:8024'
+      - '8124:8124'
+  postgres:
+    image: 'postgres:16'
+    environment:
+      - 'POSTGRES_DB=es-accounts_db'
+      - 'POSTGRES_PASSWORD=1234'
+      - 'POSTGRES_USER=admin'
+    volumes:
+      - es-accounts_data:/var/lib/postgresql/data
+    ports:
+      - '5432:5432'
+    networks:
+      - es-accounts-net
+  pgadmin4:
+    image: dpage/pgadmin4
+    restart: always
+    ports:
+      - "8088:80"
+    environment:
+      PGADMIN_DEFAULT_EMAIL: soso@gmail.com
+      PGADMIN_DEFAULT_PASSWORD: azer
+    volumes:
+      - es-accounts_pgadmin_data:/var/lib/pgadmin
+    networks:
+      - es-accounts-net
+volumes:
+  es-accounts_data:
+  es-accounts_pgadmin_data:
+
+networks:
+  es-accounts-net:
+    driver: bridge
+```
+
+Lancer :
+
+```bash
+docker compose up -d
+docker ps
+```
+
+Accès :
+- PostgreSQL : `localhost:5432`
+- pgAdmin : `http://localhost:8088` (email `soso@gmail.com`, mot de passe `azer`)
+- Axon Server dashboard : `http://localhost:8024`
+
+---
+
+## 3. Connexion de la base PostgreSQL dans IntelliJ 🟢
+
+**Database** (panneau de droite) → **+** → **Data Source** → **PostgreSQL** :
+
+| Champ | Valeur |
+|---|---|
+| Name | `es-accounts_db@localhost` |
+| Host | `localhost` |
+| Port | `5432` |
+| Authentication | User & Password |
+| User | `admin` |
+| Password | `1234` |
+| Database | `es-accounts_db` |
+| Save | Forever |
+
+Cliquer sur **Test Connection** → doit afficher **Succeeded**  
+(`DBMS: PostgreSQL (ver. 16.x)`, `Driver: PostgreSQL JDBC Driver`). Puis **Apply / OK**.
+
+> Si IntelliJ propose de télécharger le driver, accepter.
+
+---
+
+## 4. Architecture des packages 🟢
+
+```
+net.tayebi.tp4axon
+├── commande                  ← opérations d'ÉCRITURE
+│   ├── aggregates
+│   ├── commandes
+│   ├── controllers
+│   └── events
+├── query                     ← opérations de LECTURE (select)
+│   ├── controllers
+│   ├── entities
+│   ├── handlers
+│   ├── queries
+│   └── repository
+├── dto
+└── enums
+```
+
+---
+
+## 5. `application.properties` 🟢
+
+```properties
+spring.application.name=tp4-axon
+server.port=8066
+#spring.datasource.url=jdbc:h2:mem:accounts-db
+#spring.h2.console.enabled=true
+
+spring.datasource.url=${DB_URL:jdbc:postgresql://localhost:5432/es-accounts_db}
+spring.datasource.username=admin
+spring.datasource.password=1234
+spring.jpa.database-platform=org.hibernate.dialect.PostgreSQLDialect
+spring.jpa.hibernate.ddl-auto=update
+spring.jpa.show-sql=true
+
+axon.serializer.general=jackson
+axon.serializer.events=jackson
+axon.serializer.messages=xstream
+axon.axonserver.enabled=true
+axon.axonserver.servers=localhost:8124
+```
+
+> 🟡 Si tu gardes l'exclusion `axon-server-connector`, les 2 lignes `axon.axonserver.*` sont simplement ignorées (pas d'erreur).
+
+---
+
+## 6. Enums 🟡 (package `net.tayebi.tp4axon.enums`)
+
+```java
+package net.tayebi.tp4axon.enums;
+
+public enum AccountStatus {
+    CREATED, ACTIVATED, SUSPENDED
+}
+```
+
+```java
+package net.tayebi.tp4axon.enums;
+
+public enum OperationType {
+    DEBIT, CREDIT
+}
+```
+
+> 🔁 Si l'énoncé a d'autres statuts/types, change-les ici.
+
+---
+
+## 7. DTOs 🟡 (package `net.tayebi.tp4axon.dto`)
+
+Les noms/méthodes correspondent à ce qu'utilisent tes controllers (`getInitialBalance()` pour la création, `accountId()` / `amount()` / `currency()` / `status()` pour les records).
+
+```java
+package net.tayebi.tp4axon.dto;
+
+import lombok.AllArgsConstructor;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import lombok.Setter;
+
+@Getter
+@Setter
+@NoArgsConstructor
+@AllArgsConstructor
+public class AddNewAccountRequestDTO {
+    private double initialBalance;
+    private String currency;
+}
+```
+
+```java
+package net.tayebi.tp4axon.dto;
+
+public record CreditAccountRequestDTO(String accountId, double amount, String currency) {}
+```
+
+```java
+package net.tayebi.tp4axon.dto;
+
+public record DebitAccountRequestDTO(String accountId, double amount, String currency) {}
+```
+
+```java
+package net.tayebi.tp4axon.dto;
+
+import net.tayebi.tp4axon.enums.AccountStatus;
+
+public record UpdateAccountStatusRequestDTO(String accountId, AccountStatus status) {}
+```
+
+```java
+package net.tayebi.tp4axon.dto;
+
+import net.tayebi.tp4axon.query.entities.Account;
+import net.tayebi.tp4axon.query.entities.AccountOperation;
+
+import java.util.List;
+
+public record AccountStatementResponseDTO(Account account, List<AccountOperation> operations) {}
+```
+
+---
+
+## 8. CÔTÉ COMMANDE (écriture)
+
+### 8.1 Commandes (package `commande.commandes`)
+
+**`AddAccountCommand`** 🟢
+
+```java
+package net.tayebi.tp4axon.commande.commandes;
+
+import lombok.AllArgsConstructor;
+import lombok.Getter;
+import org.axonframework.modelling.command.AggregateIdentifier;
+import org.axonframework.modelling.command.TargetAggregateIdentifier;
+
+@Getter
+@AllArgsConstructor
+public class AddAccountCommand {
+    @TargetAggregateIdentifier
+    private String id;
+    private double initialBalance;
+    private String currency;
+}
+```
+
+**`CreditAccountCommand`** 🟡
+
+```java
+package net.tayebi.tp4axon.commande.commandes;
+
+import lombok.AllArgsConstructor;
+import lombok.Getter;
+import org.axonframework.modelling.command.TargetAggregateIdentifier;
+
+@Getter
+@AllArgsConstructor
+public class CreditAccountCommand {
+    @TargetAggregateIdentifier
+    private String id;
+    private double amount;
+    private String currency;
+}
+```
+
+**`DebitAccountCommand`** 🟡
+
+```java
+package net.tayebi.tp4axon.commande.commandes;
+
+import lombok.AllArgsConstructor;
+import lombok.Getter;
+import org.axonframework.modelling.command.TargetAggregateIdentifier;
+
+@Getter
+@AllArgsConstructor
+public class DebitAccountCommand {
+    @TargetAggregateIdentifier
+    private String id;
+    private double amount;
+    private String currency;
+}
+```
+
+**`UpdateAccountStatusCommand`** 🟡
+
+```java
+package net.tayebi.tp4axon.commande.commandes;
+
+import lombok.AllArgsConstructor;
+import lombok.Getter;
+import net.tayebi.tp4axon.enums.AccountStatus;
+import org.axonframework.modelling.command.TargetAggregateIdentifier;
+
+@Getter
+@AllArgsConstructor
+public class UpdateAccountStatusCommand {
+    @TargetAggregateIdentifier
+    private String id;
+    private AccountStatus status;
+}
+```
+
+> `@TargetAggregateIdentifier` = indique à Axon **quel agrégat** (quel compte) doit recevoir la commande.
+
+### 8.2 Événements (package `commande.events`)
+
+**`AccountCreatedEvent`** 🟢
+
+```java
+package net.tayebi.tp4axon.commande.events;
+
+import lombok.AllArgsConstructor;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import net.tayebi.tp4axon.enums.AccountStatus;
+
+@Getter
+@NoArgsConstructor
+@AllArgsConstructor
+public class AccountCreatedEvent {
+    private String accountId;
+    private double initialBalance;
+    private AccountStatus status;
+    private String currency;
+}
+```
+
+**`AccountActivatedEvent`** 🟡
+
+```java
+package net.tayebi.tp4axon.commande.events;
+
+import lombok.AllArgsConstructor;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import net.tayebi.tp4axon.enums.AccountStatus;
+
+@Getter
+@NoArgsConstructor
+@AllArgsConstructor
+public class AccountActivatedEvent {
+    private String accountId;
+    private AccountStatus status;
+}
+```
+
+**`AccountCreditedEvent`** 🟡
+
+```java
+package net.tayebi.tp4axon.commande.events;
+
+import lombok.AllArgsConstructor;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+
+@Getter
+@NoArgsConstructor
+@AllArgsConstructor
+public class AccountCreditedEvent {
+    private String accountId;
+    private double amount;
+    private String currency;
+}
+```
+
+**`AccountDebitedEvent`** 🟡
+
+```java
+package net.tayebi.tp4axon.commande.events;
+
+import lombok.AllArgsConstructor;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+
+@Getter
+@NoArgsConstructor
+@AllArgsConstructor
+public class AccountDebitedEvent {
+    private String accountId;
+    private double amount;
+    private String currency;
+}
+```
+
+**`AccountStatusUpdatedEvent`** 🟡
+
+```java
+package net.tayebi.tp4axon.commande.events;
+
+import lombok.AllArgsConstructor;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import net.tayebi.tp4axon.enums.AccountStatus;
+
+@Getter
+@NoArgsConstructor
+@AllArgsConstructor
+public class AccountStatusUpdatedEvent {
+    private String accountId;
+    private AccountStatus status;
+}
+```
+
+> `@NoArgsConstructor` est **obligatoire** sur les événements : Jackson en a besoin pour les relire depuis la base.
+
+### 8.3 Agrégat (package `commande.aggregates`) 🟢🔧
+
+```java
+package net.tayebi.tp4axon.commande.aggregates;
+
+import lombok.extern.slf4j.Slf4j;
+import net.tayebi.tp4axon.commande.commandes.AddAccountCommand;
+import net.tayebi.tp4axon.commande.commandes.CreditAccountCommand;
+import net.tayebi.tp4axon.commande.commandes.DebitAccountCommand;
+import net.tayebi.tp4axon.commande.commandes.UpdateAccountStatusCommand;
+import net.tayebi.tp4axon.commande.events.*;
+import net.tayebi.tp4axon.enums.AccountStatus;
+import org.axonframework.commandhandling.CommandHandler;
+import org.axonframework.eventsourcing.EventSourcingHandler;
+import org.axonframework.modelling.command.AggregateIdentifier;
+import org.axonframework.modelling.command.AggregateLifecycle;
+import org.axonframework.spring.stereotype.Aggregate;
+
+@Aggregate
+@Slf4j
+public class AccountAggregate {
+
+    @AggregateIdentifier
+    private String accountId;
+    private double balance;
+    private AccountStatus status;
+
+    // Constructeur sans paramètre : obligatoire pour Axon, on n'y touche pas
+    public AccountAggregate() {}
+
+    // --- Fonction de décision ---
+    @CommandHandler
+    public AccountAggregate(AddAccountCommand command) {
+        log.info("AddAccountCommand received");
+        // Règle métier
+        if (command.getInitialBalance() <= 0)
+            throw new IllegalArgumentException("Balance must be positive");
+        // Émission des événements
+        AggregateLifecycle.apply(new AccountCreatedEvent(
+                command.getId(), command.getInitialBalance(), AccountStatus.CREATED, command.getCurrency()));
+
+        AggregateLifecycle.apply(new AccountActivatedEvent(command.getId(), AccountStatus.ACTIVATED));
+    }
+
+    // --- Fonction d'évolution ---
+    @EventSourcingHandler
+    public void on(AccountCreatedEvent event) {
+        log.info("AccountCreatedEvent occurred");
+        this.accountId = event.getAccountId();
+        this.balance = event.getInitialBalance();
+        this.status = event.getStatus();
+    }
+
+    @CommandHandler
+    public void handle(CreditAccountCommand command) {
+        log.info("CreditAccountCommand received");
+        if (!status.equals(AccountStatus.ACTIVATED))
+            throw new RuntimeException("Account " + accountId + " is not activated");
+        if (command.getAmount() <= 0)
+            throw new IllegalArgumentException("Amount should be positive");
+        AggregateLifecycle.apply(new AccountCreditedEvent(
+                command.getId(),
+                command.getAmount(),
+                command.getCurrency()
+        ));
+    }
+
+    // 🔧 Dans ton guide ce bloc était commenté. Il doit être ACTIF :
+    // sans lui, le solde de l'agrégat n'augmente pas après un crédit
+    // et le contrôle "Balance not sufficient" du débit se base sur un solde faux.
+    @EventSourcingHandler
+    public void on(AccountCreditedEvent event) {
+        log.info("AccountCreditedEvent occurred");
+        this.balance += event.getAmount();   // le statut ne change pas
+    }
+
+    @EventSourcingHandler
+    public void on(AccountActivatedEvent event) {
+        log.info("AccountActivatedEvent occurred");
+        this.accountId = event.getAccountId();
+        this.status = event.getStatus();
+    }
+
+    @CommandHandler
+    public void handle(DebitAccountCommand command) {
+        log.info("DebitAccountCommand received");
+        if (!status.equals(AccountStatus.ACTIVATED))
+            throw new RuntimeException("Account " + accountId + " is not activated");
+        if (balance < command.getAmount())
+            throw new RuntimeException("Balance not sufficient Exception");
+        if (command.getAmount() <= 0)
+            throw new IllegalArgumentException("Amount should be positive");
+        AggregateLifecycle.apply(new AccountDebitedEvent(
+                command.getId(), command.getAmount(), command.getCurrency()));
+    }
+
+    @EventSourcingHandler
+    public void on(AccountDebitedEvent event) {
+        log.info("AccountDebitedEvent occurred");
+        this.balance -= event.getAmount();
+    }
+
+    @CommandHandler
+    public void handle(UpdateAccountStatusCommand command) {
+        log.info("UpdateAccountStatusCommand received");
+        if (this.status.equals(command.getStatus()))
+            throw new RuntimeException("This account is already in " + command.getStatus() + " status");
+        AggregateLifecycle.apply(new AccountStatusUpdatedEvent(
+                command.getId(), command.getStatus()));
+    }
+
+    @EventSourcingHandler
+    public void on(AccountStatusUpdatedEvent event) {
+        log.info("AccountStatusUpdatedEvent occurred");
+        this.status = event.getStatus();
+    }
+}
+```
+
+> 🔁 Les règles métier à adapter selon l'énoncé : solde initial > 0, compte actif pour créditer/débiter, montant > 0, solde suffisant, statut déjà identique.
+
+### 8.4 Controller de commande (package `commande.controllers`) 🟢
+
+```java
+package net.tayebi.tp4axon.commande.controllers;
+
+import net.tayebi.tp4axon.commande.commandes.AddAccountCommand;
+import net.tayebi.tp4axon.commande.commandes.CreditAccountCommand;
+import net.tayebi.tp4axon.commande.commandes.DebitAccountCommand;
+import net.tayebi.tp4axon.commande.commandes.UpdateAccountStatusCommand;
+import net.tayebi.tp4axon.dto.AddNewAccountRequestDTO;
+import net.tayebi.tp4axon.dto.CreditAccountRequestDTO;
+import net.tayebi.tp4axon.dto.DebitAccountRequestDTO;
+import net.tayebi.tp4axon.dto.UpdateAccountStatusRequestDTO;
+import org.axonframework.commandhandling.gateway.CommandGateway;
+import org.axonframework.eventsourcing.eventstore.EventStore;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.*;
+
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.stream.Stream;
+
+@RestController
+@RequestMapping("/commands/accounts")
+
+public class AccountCommandController {
+    @Autowired
+    private CommandGateway commandGateway;
+    @Autowired
+    private EventStore eventStore;
+
+    @PostMapping("/add")
+    public CompletableFuture<String> createAccount(@RequestBody AddNewAccountRequestDTO request){
+        CompletableFuture<String> result = this.commandGateway.send(new AddAccountCommand(
+                UUID.randomUUID().toString(),
+                request.getInitialBalance(),
+                request.getCurrency()
+        ));
+        return result;
+    }
+    @ExceptionHandler(Exception.class)
+    public ResponseEntity<String> exceptionHandler(Exception exception) {
+        Throwable root = exception;
+        while (root.getCause() != null) root = root.getCause();
+        root.printStackTrace();
+        return new ResponseEntity<>(root.toString(), HttpStatus.INTERNAL_SERVER_ERROR);
+    }
+    @GetMapping("/events/{accountId}")
+    public Stream<?> eventStore(@PathVariable String accountId) {
+        return eventStore.readEvents(accountId).asStream();
+    }
+    @PostMapping("/account/credit")
+    public CompletableFuture<String> creditAccount(@RequestBody CreditAccountRequestDTO request) {
+        return commandGateway.send(new CreditAccountCommand(
+                request.accountId(),
+                request.amount(),
+                request.currency()
+        ));
+    }
+    @PostMapping("/account/debit")
+    public CompletableFuture<String> debitAccount(@RequestBody DebitAccountRequestDTO request) {
+        return commandGateway.send(new DebitAccountCommand(
+                request.accountId(), request.amount(), request.currency()));
+    }
+    @PutMapping("/account/updateStatus")
+    public CompletableFuture<String> updateStatus(@RequestBody UpdateAccountStatusRequestDTO request) {
+        return commandGateway.send(new UpdateAccountStatusCommand(
+                request.accountId(), request.status()));
+    }
+
+}
+```
+
+URLs obtenues :
+
+| Méthode | URL |
+|---|---|
+| POST | `/commands/accounts/add` |
+| GET | `/commands/accounts/events/{accountId}` |
+| POST | `/commands/accounts/account/credit` |
+| POST | `/commands/accounts/account/debit` |
+| PUT | `/commands/accounts/account/updateStatus` |
+
+---
+
+## 9. CÔTÉ QUERY (lecture)
+
+### 9.1 Entités (package `query.entities`) 🟡
+
+```java
+package net.tayebi.tp4axon.query.entities;
+
+import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
+import jakarta.persistence.Id;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+import net.tayebi.tp4axon.enums.AccountStatus;
+
+import java.time.Instant;
+
+@Entity
+@Data
+@NoArgsConstructor
+@AllArgsConstructor
+@Builder
+public class Account {
+    @Id
+    private String id;
+    private double balance;
+    private Instant createdAt;
+    @Enumerated(EnumType.STRING)
+    private AccountStatus status;
+    private String currency;
+}
+```
+
+```java
+package net.tayebi.tp4axon.query.entities;
+
+import jakarta.persistence.*;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+import net.tayebi.tp4axon.enums.OperationType;
+
+import java.time.Instant;
+
+@Entity
+@Data
+@NoArgsConstructor
+@AllArgsConstructor
+@Builder
+public class AccountOperation {
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+    private Instant timestamp;
+    private double amount;
+    @Enumerated(EnumType.STRING)
+    private OperationType type;
+    private String currency;
+    @ManyToOne
+    private Account account;
+}
+```
+
+> `Account` ne contient **pas** de liste d'opérations (évite la boucle infinie JSON entre `Account` et `AccountOperation`).
+
+### 9.2 Repositories (package `query.repository`) 🟡
+
+```java
+package net.tayebi.tp4axon.query.repository;
+
+import net.tayebi.tp4axon.query.entities.Account;
+import org.springframework.data.jpa.repository.JpaRepository;
+
+public interface AccountRepository extends JpaRepository<Account, String> {
+}
+```
+
+```java
+package net.tayebi.tp4axon.query.repository;
+
+import net.tayebi.tp4axon.query.entities.AccountOperation;
+import org.springframework.data.jpa.repository.JpaRepository;
+
+import java.util.List;
+
+public interface AccountOperationRepository extends JpaRepository<AccountOperation, Long> {
+    List<AccountOperation> findByAccountId(String accountId);
+}
+```
+
+### 9.3 Queries (package `query.queries`)
+
+**`GetAccountStatementQuery`** 🟢
+
+```java
+package net.tayebi.tp4axon.query.queries;
+
+import lombok.AllArgsConstructor;
+import lombok.Getter;
+
+@Getter
+@AllArgsConstructor
+public class GetAccountStatementQuery {
+    private String accountId;
+}
+```
+
+**`GetAllAccountsQuery`** 🟡
+
+```java
+package net.tayebi.tp4axon.query.queries;
+
+public class GetAllAccountsQuery {
+}
+```
+
+**`WatchEventQuery`** 🟡
+
+```java
+package net.tayebi.tp4axon.query.queries;
+
+import lombok.AllArgsConstructor;
+import lombok.Getter;
+
+@Getter
+@AllArgsConstructor
+public class WatchEventQuery {
+    private String accountId;
+}
+```
+
+### 9.4 Handlers (package `query.handlers`)
+
+**`AccountEventHandler`** 🟢 (met à jour la base de lecture à chaque événement)
+
+```java
+package net.tayebi.tp4axon.query.handlers;
+
+import lombok.extern.slf4j.Slf4j;
+import net.tayebi.tp4axon.commande.events.*;
+import net.tayebi.tp4axon.enums.OperationType;
+import net.tayebi.tp4axon.query.entities.Account;
+import net.tayebi.tp4axon.query.entities.AccountOperation;
+import net.tayebi.tp4axon.query.queries.WatchEventQuery;
+import net.tayebi.tp4axon.query.repository.AccountOperationRepository;
+import net.tayebi.tp4axon.query.repository.AccountRepository;
+import org.axonframework.eventhandling.EventHandler;
+import org.axonframework.eventhandling.EventMessage;
+import org.axonframework.queryhandling.QueryUpdateEmitter;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Service;
+
+@Service
+@Slf4j
+public class AccountEventHandler {
+    @Autowired
+    private AccountRepository accountRepository;
+    @Autowired
+    private AccountOperationRepository operationRepository;
+    @Autowired
+    private QueryUpdateEmitter queryUpdateEmitter;   // + dans le constructeur
+
+    public AccountEventHandler(AccountRepository accountRepository,
+                               AccountOperationRepository operationRepository) {
+        this.accountRepository = accountRepository;
+        this.operationRepository = operationRepository;
+    }
+
+    @EventHandler
+    public void on(AccountCreatedEvent event, EventMessage eventMessage) {
+        log.info("Query side : AccountCreatedEvent received");
+        Account account = Account.builder()
+                .id(event.getAccountId())
+                .balance(event.getInitialBalance())
+                .status(event.getStatus())
+                .createdAt(eventMessage.getTimestamp())
+                .currency(event.getCurrency())          // oublié au début, corrigé ensuite
+                .build();
+        accountRepository.save(account);
+    }
+
+    @EventHandler
+    public void on(AccountActivatedEvent event) {
+        log.info("Query side : AccountActivatedEvent received");
+        Account account = accountRepository.findById(event.getAccountId()).get();
+        account.setStatus(event.getStatus());
+        accountRepository.save(account);
+    }
+
+    @EventHandler
+    public void on(AccountStatusUpdatedEvent event) {
+        log.info("Query side : AccountStatusUpdatedEvent received");
+        Account account = accountRepository.findById(event.getAccountId()).get();
+        account.setStatus(event.getStatus());
+        accountRepository.save(account);
+    }
+
+    @EventHandler
+    public void on(AccountDebitedEvent event, EventMessage eventMessage) {
+        log.info("Query side : AccountDebitedEvent received");
+        Account account = accountRepository.findById(event.getAccountId()).get();
+        AccountOperation accountOperation = AccountOperation.builder()
+                .amount(event.getAmount())
+                .timestamp(eventMessage.getTimestamp())
+                .type(OperationType.DEBIT)
+                .currency(event.getCurrency())
+                .account(account)
+                .build();
+        AccountOperation saved = operationRepository.save(accountOperation);
+        // Mise à jour du solde
+        account.setBalance(account.getBalance() - accountOperation.getAmount());
+        accountRepository.save(account);
+        queryUpdateEmitter.emit(WatchEventQuery.class, query -> true, saved);
+
+    }
+
+    @EventHandler
+    public void on(AccountCreditedEvent event, EventMessage eventMessage) {
+        log.info("Query side : AccountCreditedEvent received");
+        Account account = accountRepository.findById(event.getAccountId()).get();
+        AccountOperation accountOperation = AccountOperation.builder()
+                .amount(event.getAmount())
+                .timestamp(eventMessage.getTimestamp())
+                .type(OperationType.CREDIT)
+                .currency(event.getCurrency())
+                .account(account)
+                .build();
+        AccountOperation saved = operationRepository.save(accountOperation);
+        // Mise à jour du solde
+        account.setBalance(account.getBalance() + accountOperation.getAmount());
+        accountRepository.save(account);
+        queryUpdateEmitter.emit(WatchEventQuery.class, query -> true, saved);
+
+
+    }
+
+
+}
+```
+
+**`AccountQueryHandler`** 🟢
+
+```java
+package net.tayebi.tp4axon.query.handlers;
+
+import net.tayebi.tp4axon.dto.AccountStatementResponseDTO;
+import net.tayebi.tp4axon.query.entities.Account;
+import net.tayebi.tp4axon.query.entities.AccountOperation;
+import net.tayebi.tp4axon.query.queries.GetAccountStatementQuery;
+import net.tayebi.tp4axon.query.queries.GetAllAccountsQuery;
+import net.tayebi.tp4axon.query.queries.WatchEventQuery;
+import net.tayebi.tp4axon.query.repository.AccountOperationRepository;
+import net.tayebi.tp4axon.query.repository.AccountRepository;
+import org.axonframework.queryhandling.QueryHandler;
+import org.springframework.stereotype.Component;
+
+import java.util.List;
+
+@Component
+public class AccountQueryHandler {
+
+    private AccountRepository accountRepository;
+    private AccountOperationRepository operationRepository;
+
+    public AccountQueryHandler(AccountRepository accountRepository,
+                               AccountOperationRepository operationRepository) {
+        this.accountRepository = accountRepository;
+        this.operationRepository = operationRepository;
+    }
+
+    @QueryHandler
+    public List<Account> on(GetAllAccountsQuery query) {
+        return accountRepository.findAll();
+    }
+    @QueryHandler
+    public AccountStatementResponseDTO on(GetAccountStatementQuery query) {
+        Account account = accountRepository.findById(query.getAccountId()).get();
+        List<AccountOperation> operations = operationRepository.findByAccountId(query.getAccountId());
+        return new AccountStatementResponseDTO(account, operations);
+    }
+    @QueryHandler
+    public AccountOperation on(WatchEventQuery query) {
+        return AccountOperation.builder().build();
+    }
+}
+```
+
+### 9.5 Controller de query (package `query.controllers`) 🟢
+
+```java
+package net.tayebi.tp4axon.query.controllers;
+
+import net.tayebi.tp4axon.dto.AccountStatementResponseDTO;
+import net.tayebi.tp4axon.query.entities.Account;
+import net.tayebi.tp4axon.query.entities.AccountOperation;
+import net.tayebi.tp4axon.query.queries.GetAccountStatementQuery;
+import net.tayebi.tp4axon.query.queries.GetAllAccountsQuery;
+import net.tayebi.tp4axon.query.queries.WatchEventQuery;
+import org.axonframework.messaging.responsetypes.ResponseTypes;
+import org.axonframework.queryhandling.QueryGateway;
+import org.axonframework.queryhandling.SubscriptionQueryResult;
+import org.springframework.http.MediaType;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+import reactor.core.publisher.Flux;
+
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+
+@RestController
+@RequestMapping("/query/account")
+public class AccountQueryController {
+
+    private QueryGateway queryGateway;
+
+    public AccountQueryController(QueryGateway queryGateway) {
+        this.queryGateway = queryGateway;
+    }
+
+    @GetMapping("/all")
+    public CompletableFuture<List<Account>> getAllAccounts() {
+        return queryGateway.query(new GetAllAccountsQuery(),
+                ResponseTypes.multipleInstancesOf(Account.class));
+    }
+    @GetMapping("/accountStatement/{accountId}")
+    public CompletableFuture<AccountStatementResponseDTO> getAccountStatement(@PathVariable String accountId) {
+        return queryGateway.query(new GetAccountStatementQuery(accountId),
+                ResponseTypes.instanceOf(AccountStatementResponseDTO.class));
+    }
+    @GetMapping(value = "/watch/{accountId}", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public Flux<AccountOperation> watch(@PathVariable String accountId) {
+        SubscriptionQueryResult<AccountOperation, AccountOperation> result =
+                queryGateway.subscriptionQuery(
+                        new WatchEventQuery(accountId),
+                        ResponseTypes.instanceOf(AccountOperation.class),   // résultat initial
+                        ResponseTypes.instanceOf(AccountOperation.class));  // mises à jour
+        return result.initialResult().concatWith(result.updates());
+    }
+}
+```
+
+URLs obtenues :
+
+| Méthode | URL |
+|---|---|
+| GET | `/query/account/all` |
+| GET | `/query/account/accountStatement/{accountId}` |
+| GET | `/query/account/watch/{accountId}` (flux SSE) |
+
+---
+
+## 10. Tests 🟡
+
+### 10.1 Démarrage
+
+1. `docker compose up -d` (PostgreSQL doit tourner)
+2. Lancer l'application (classe `Tp4AxonApplication`)
+3. Ouvrir **Swagger** : `http://localhost:8066/swagger-ui.html`
+
+### 10.2 Scénario de test (dans l'ordre)
+
+**① Créer un compte** : `POST /commands/accounts/add`
+
+```json
+{
+  "initialBalance": 1000,
+  "currency": "MAD"
+}
+```
+→ la réponse est l'**id du compte** (UUID). **Copie-le**, il sert pour toutes les étapes suivantes.
+
+**② Voir les comptes** : `GET /query/account/all`  
+→ le compte apparaît avec `status: ACTIVATED` et `balance: 1000`.
+
+**③ Créditer** : `POST /commands/accounts/account/credit`
+
+```json
+{
+  "accountId": "COLLE-ICI-L-ID",
+  "amount": 500,
+  "currency": "MAD"
+}
+```
+
+**④ Débiter** : `POST /commands/accounts/account/debit`
+
+```json
+{
+  "accountId": "COLLE-ICI-L-ID",
+  "amount": 200,
+  "currency": "MAD"
+}
+```
+
+**⑤ Changer le statut** : `PUT /commands/accounts/account/updateStatus`
+
+```json
+{
+  "accountId": "COLLE-ICI-L-ID",
+  "status": "SUSPENDED"
+}
+```
+
+**⑥ Voir l'historique des événements (Event Store)** : `GET /commands/accounts/events/{accountId}`  
+→ liste : `AccountCreatedEvent`, `AccountActivatedEvent`, `AccountCreditedEvent`, `AccountDebitedEvent`, `AccountStatusUpdatedEvent`…
+
+**⑦ Relevé du compte** : `GET /query/account/accountStatement/{accountId}`  
+→ compte + liste des opérations. Solde attendu : 1000 + 500 − 200 = **1300**.
+
+**⑧ Flux temps réel (SSE)** : ouvrir dans le navigateur `http://localhost:8066/query/account/watch/{accountId}` (pas dans Swagger), puis faire un crédit/débit depuis Swagger → l'opération apparaît en direct.
+
+### 10.3 Cas d'erreur à montrer (règles métier)
+
+| Test | Résultat attendu |
+|---|---|
+| Créer avec `initialBalance: -5` | `IllegalArgumentException: Balance must be positive` |
+| Débiter plus que le solde | `Balance not sufficient Exception` |
+| Créditer avec `amount: -10` | `Amount should be positive` |
+| Créditer un compte `SUSPENDED` | `Account ... is not activated` |
+| Passer au même statut | `This account is already in ... status` |
+
+### 10.4 Vérifier en base (IntelliJ ou pgAdmin)
+
+| Table | Contenu |
+|---|---|
+| `domain_event_entry` | **Event Store** : tous les événements (en JSON) |
+| `account` | Base de lecture : comptes |
+| `account_operation` | Base de lecture : opérations crédit/débit |
+| `token_entry` | Suivi de lecture des événements par les handlers |
+
+---
+
+## 11. Erreurs fréquentes
+
+| Symptôme | Cause / solution |
+|---|---|
+| `AggregateNotFoundException` | L'`accountId` envoyé n'existe pas (mauvais id copié) |
+| `Cannot find a CommandHandler` | Agrégat sans `@Aggregate`, ou mauvais package / non scanné |
+| `NullPointerException` sur `status` | Compte jamais créé / événements non rejoués → vérifier les `@EventSourcingHandler` |
+| `Connection refused` sur 5432 | Docker non lancé : `docker compose up -d` |
+| `NoClassDefFoundError: reactor...` | `reactor-core` manquant dans le `pom.xml` (§1.3) |
+| Solde faux après crédit | `@EventSourcingHandler` de `AccountCreditedEvent` oublié dans l'agrégat |
+| Erreur JSON à la relecture d'un événement | `@NoArgsConstructor` manquant sur l'événement |
+| Boucle infinie JSON sur `Account` / `AccountOperation` | Ne pas mettre de liste `operations` dans `Account` |
+| Swagger 404 | Dépendance `springdoc-openapi-starter-webmvc-ui` absente (choisir *OpenAPI* dans Initializr) |
+
+---
+
+## 12. Quoi remplacer si l'énoncé change 🔁
+
+| Élément | Où |
+|---|---|
+| Nom du package (`net.tayebi.tp4axon`) | Tous les fichiers + dossier |
+| Entité métier (`Account`) | `entities`, events, commandes, aggregate, handlers, DTO |
+| Champs (`balance`, `currency`…) | Entité, événements, commandes, DTO |
+| Statuts (`CREATED`, `ACTIVATED`, `SUSPENDED`) | `AccountStatus` |
+| Règles métier | `@CommandHandler` de l'agrégat |
+| Nom de la base / mot de passe | `compose.yaml` **et** `application.properties` **et** IntelliJ |
+| Port (`8066`) | `application.properties` |
+| Préfixes d'URL (`/commands/accounts`, `/query/account`) | `@RequestMapping` des controllers |
+
+**Pour ajouter une nouvelle opération** (ex. « virement ») : toujours 5 fichiers dans cet ordre
+1. **Commande** (`XxxCommand` avec `@TargetAggregateIdentifier`)
+2. **Événement** (`XxxEvent`)
+3. **Agrégat** : `@CommandHandler` (décision) + `@EventSourcingHandler` (évolution)
+4. **Controller de commande** : endpoint + DTO
+5. **Query side** : `@EventHandler` dans `AccountEventHandler` pour mettre à jour la base de lecture
+
+
+
+
+
+
+
+
+
+
